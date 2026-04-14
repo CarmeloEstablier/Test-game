@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Knight vs Ghouls</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body {
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: #111;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+canvas { display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+'use strict';
+
+// ─── CANVAS SETUP ────────────────────────────────────────────────────────────
+const CV = document.getElementById('c');
+const cx = CV.getContext('2d');
+let W = CV.width  = window.innerWidth;
+let H = CV.height = window.innerHeight;
+window.addEventListener('resize', () => {
+  W = CV.width  = window.innerWidth;
+  H = CV.height = window.innerHeight;
+});
+
+// ─── CONSTANTS ───────────────────────────────────────────────────────────────
+const P           = 3;          // real pixels per game pixel
+const KNIGHT_SPD  = 160;
+const KNIGHT_R    = 14;
+const KNIGHT_HP   = 5;
+const INVULN_T    = 1.2;
+const SWORD_R     = 42;
+const SWORD_ARC   = Math.PI * 0.8;   // 144°
+const SWING_T     = 0.32;
+const SWING_CD    = 0.52;
+const GHOUL_R     = 13;
+const GHOUL_SPD0  = 62;
+const INIT_GHOULS = 3;
+const JR          = 55;          // virtual joystick radius
+const LS_KEY      = 'kvg_hi';
+
+// ─── HELPERS ─────────────────────────────────────────────────────────────────
+const R   = x => Math.round(x);
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const rand  = (a, b) => a + Math.random() * (b - a);
+const normA = a => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+
+// ─── PIXEL DRAWING ───────────────────────────────────────────────────────────
+// Draw a rect in game-pixel units relative to current transform origin.
+// gx,gy = top-left in game pixels; gw,gh = size in game pixels.
+function gp(gx, gy, gw, gh, color) {
+  cx.fillStyle = color;
+  cx.fillRect(R(gx * P), R(gy * P), gw * P, gh * P);
+}
+
+// ─── FLOOR ───────────────────────────────────────────────────────────────────
+const TILE = 8; // game pixels per tile
+function drawFloor() {
+  const ts = TILE * P;
+  const cols = Math.ceil(W / ts) + 1;
+  const rows = Math.ceil(H / ts) + 1;
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      const alt = (i + j) % 2;
+      cx.fillStyle = alt ? '#2e2e20' : '#272718';
+      cx.fillRect(i * ts, j * ts, ts, ts);
+      // mortar lines
+      cx.fillStyle = '#1b1b10';
+      cx.fillRect(i * ts, j * ts, ts, 1);
+      cx.fillRect(i * ts, j * ts, 1, ts);
+      // inner texture on dark tiles
+      if (!alt) {
+        cx.fillStyle = '#2c2c1e';
+        cx.fillRect(i * ts + 3, j * ts + 3, ts - 6, ts - 6);
+      }
+    }
+  }
+}
+
+// ─── KNIGHT SPRITE ───────────────────────────────────────────────────────────
+// 10 wide × 15 tall game pixels, drawn centred at current origin.
+// Sprite naturally faces NORTH (up). Caller rotates by (angle + π/2).
+function drawKnightSprite(invuln) {
+  if (invuln > 0 && Math.floor(invuln * 8) % 2 === 1) return;
+  const dx = -5, dy = -7; // centre offset
+  function b(x, y, w, h, c) { gp(dx + x, dy + y, w, h, c); }
+
+  // Helmet
+  b(2, 0, 6, 1, '#555');
+  b(1, 1, 8, 1, '#999');
+  b(0, 2, 10, 4, '#c0c0c0');
+  b(1, 2, 8,  3, '#d4d4d4');
+  b(0, 2, 1,  4, '#aaa');
+  b(9, 2, 1,  4, '#aaa');
+  // Visor ridge
+  b(1, 5, 8, 1, '#888');
+  // Face
+  b(2, 6, 6, 2, '#f5c5a3');
+  b(2, 6, 2, 1, '#c0a080');
+  b(6, 6, 2, 1, '#c0a080');
+  b(2, 6, 1, 1, '#222');
+  b(6, 6, 1, 1, '#222');
+  // Gorget
+  b(3, 8, 4, 1, '#777');
+  // Pauldrons
+  b(0, 8, 3, 3, '#b4b4b4');
+  b(7, 8, 3, 3, '#b4b4b4');
+  b(0, 8, 1, 3, '#9a9a9a');
+  b(9, 8, 1, 3, '#9a9a9a');
+  // Chest
+  b(2, 9, 6, 4, '#9a9a9a');
+  b(3, 9, 4, 3, '#ababab');
+  b(2,10, 1, 2, '#777');
+  b(7,10, 1, 2, '#777');
+  b(4,11, 2, 1, '#888');
+  // Belt
+  b(2,13, 6, 1, '#6a4a20');
+  b(3,13, 4, 1, '#8a6a30');
+  b(4,13, 2, 1, '#c8a020');
+  // Legs
+  b(2,14, 3, 1, '#888');
+  b(5,14, 3, 1, '#888');
+  b(2,14, 1, 1, '#aaa');
+  b(7,14, 1, 1, '#aaa');
+}
+
+// ─── SWORD SPRITE ────────────────────────────────────────────────────────────
+// Drawn at current origin (knight centre). Caller sets rotation.
+function drawSwordAt(swinging, swingT, swingStart, kAngle) {
+  const BL = 9, BW = 1, GL = 3, HL = 3; // blade-len, blade-width, guard-len, handle-len
+
+  if (swinging) {
+    const prog = swingT / SWING_T;
+    const curA = swingStart - SWORD_ARC / 2 + prog * SWORD_ARC;
+    // arc trail
+    for (let t = 0; t < 8; t++) {
+      const ta = swingStart - SWORD_ARC / 2 + (t / 8) * prog * SWORD_ARC;
+      cx.save();
+      cx.rotate(ta);
+      cx.globalAlpha = 0.07 * (t / 8);
+      cx.fillStyle = '#c8d8ff';
+      cx.fillRect(2 * P, -BW * P, BL * P, BW * 2 * P);
+      cx.restore();
+    }
+    cx.save();
+    cx.rotate(curA);
+  } else {
+    cx.save();
+    cx.rotate(kAngle);
+  }
+
+  cx.globalAlpha = 1;
+  // Handle
+  cx.fillStyle = '#5a2a10';
+  cx.fillRect(R(-HL * P), -Math.ceil(BW * P / 2), HL * P, BW * P);
+  // Pommel
+  cx.fillStyle = '#c8a020';
+  cx.fillRect(R((-HL - 1) * P), R(-P), P, 2 * P);
+  // Guard
+  cx.fillStyle = '#c8a020';
+  cx.fillRect(R(-1 * P), R(-GL * P / 2), P, GL * P);
+  // Blade
+  cx.fillStyle = '#e8e8f0';
+  cx.fillRect(0, -Math.ceil(BW * P / 2), BL * P, BW * P);
+  // Shine
+  cx.fillStyle = '#ffffff';
+  cx.fillRect(0, -Math.ceil(BW * P / 2), BL * P, 1);
+
+  cx.restore();
+}
+
+// ─── GHOUL SPRITE ────────────────────────────────────────────────────────────
+// 12 wide × 13 tall game pixels, centred at origin.
+// Sprite faces NORTH. Caller rotates so face points toward knight.
+function drawGhoulSprite(wobble, dead, deathT) {
+  if (dead) {
+    cx.globalAlpha = Math.max(0, 1 - deathT / 0.5);
+    const sc = 1 + deathT * 2.5;
+    cx.scale(sc, sc);
+  }
+  const dx = -6, dy = -6;
+  function b(x, y, w, h, c) { gp(dx + x, dy + y, w, h, c); }
+
+  // Outer dark
+  b(3, 0,  6, 1, '#004400');
+  b(2, 1, 8,  1, '#116611');
+  b(1, 2, 10, 1, '#228B22');
+  b(0, 3, 12, 5, '#228B22');
+  // Inner bright
+  b(1, 3, 10, 4, '#32cd32');
+  b(2, 3,  8, 3, '#50dd50');
+  b(3, 4,  6, 2, '#7CFC00');
+  // Side shade
+  b(0, 3, 1, 5, '#155515');
+  b(11,3, 1, 5, '#155515');
+  // Eyes
+  b(2, 4, 2, 2, '#aa0000');
+  b(8, 4, 2, 2, '#aa0000');
+  b(2, 4, 2, 1, '#ff3333');
+  b(8, 4, 2, 1, '#ff3333');
+  b(3, 4, 1, 1, '#ff9999');
+  b(9, 4, 1, 1, '#ff9999');
+  // Mouth
+  b(3, 7, 6, 1, '#004400');
+  b(4, 7, 1, 1, '#002200');
+  b(7, 7, 1, 1, '#002200');
+  // Wispy bottom (animated)
+  const wt = Math.sin(wobble * 2) > 0 ? 1 : 0;
+  b(1,  8, 2, 2 + wt,     '#32cd32');
+  b(5,  8, 2, 3,           '#228B22');
+  b(9,  8, 2, 2 + (1-wt), '#32cd32');
+  b(0, 9 + wt, 1, 1,      '#116611');
+  b(11,9 + (1-wt), 1, 1,  '#116611');
+}
+
+// ─── PIXEL HEART ─────────────────────────────────────────────────────────────
+const HEART_PX = [
+  [0,1,1,0,1,1,0],
+  [1,1,1,1,1,1,1],
+  [1,1,1,1,1,1,1],
+  [0,1,1,1,1,1,0],
+  [0,0,1,1,1,0,0],
+  [0,0,0,1,0,0,0],
+];
+function drawHeart(ox, oy, filled) {
+  const c = filled ? '#e83838' : '#3a1a1a';
+  for (let r = 0; r < HEART_PX.length; r++) {
+    for (let cc = 0; cc < HEART_PX[r].length; cc++) {
+      if (HEART_PX[r][cc]) {
+        cx.fillStyle = c;
+        cx.fillRect(ox + cc * P, oy + r * P, P, P);
+      }
+    }
+  }
+}
+
+// ─── PARTICLES ───────────────────────────────────────────────────────────────
+function spawnParticles(g, x, y) {
+  const PAL = ['#90ee90','#50dd50','#32cd32','#228B22','#7CFC00'];
+  for (let i = 0; i < 12; i++) {
+    const a   = Math.random() * Math.PI * 2;
+    const spd = 60 + Math.random() * 110;
+    g.particles.push({
+      x, y,
+      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+      life: 0.45 + Math.random() * 0.3,
+      maxLife: 0.75,
+      color: PAL[(Math.random() * PAL.length) | 0],
+      size: 2 + Math.random() * 5,
+    });
+  }
+}
+
+// ─── GAME STATE ──────────────────────────────────────────────────────────────
+let G = null;
+
+function mkGame() {
+  return {
+    phase:     'title',
+    time:      0,
+    hiScore:   parseFloat(localStorage.getItem(LS_KEY)) || 0,
+    knight:    null,
+    ghouls:    [],
+    particles: [],
+    shake:     0,
+    inp: {
+      attack: false,
+      joyId: -1, joyOX: 0, joyOY: 0, joyX: 0, joyY: 0,
+    },
+  };
+}
+
+function mkKnight() {
+  return {
+    x: W / 2, y: H / 2,
+    angle: -Math.PI / 2,
+    hp: KNIGHT_HP,
+    invuln: 0,
+    swinging: false,
+    swingT: 0,
+    swingStart: 0,
+    swingCD: 0,
+  };
+}
+
+function spawnGhoul(g) {
+  const side = (Math.random() * 4) | 0;
+  const pad  = 55;
+  let x, y;
+  if      (side === 0) { x = rand(0, W); y = -pad;    }
+  else if (side === 1) { x = W + pad;    y = rand(0,H);}
+  else if (side === 2) { x = rand(0, W); y = H + pad;  }
+  else                 { x = -pad;       y = rand(0,H);}
+  g.ghouls.push({
+    x, y,
+    angle:   0,
+    wobble:  rand(0, Math.PI * 2),
+    speed:   GHOUL_SPD0 + g.time * 1.8 + rand(0, 22),
+    dead:    false,
+    deathT:  0,
+    hitThis: false,
+  });
+}
+
+function startGame() {
+  G            = mkGame();
+  G.hiScore    = parseFloat(localStorage.getItem(LS_KEY)) || 0;
+  G.phase      = 'play';
+  G.knight     = mkKnight();
+  for (let i = 0; i < INIT_GHOULS; i++) spawnGhoul(G);
+}
+
+// ─── INPUT ───────────────────────────────────────────────────────────────────
+const KEYS = {};
+window.addEventListener('keydown', e => {
+  KEYS[e.key] = true;
+  if (e.key === ' ') e.preventDefault();
+  if (!G || G.phase !== 'play') {
+    if (e.key === 'Enter' || e.key === ' ') startGame();
+    return;
+  }
+  if ((e.key === ' ' || e.key === 'z' || e.key === 'x') && !KEYS['__atk']) {
+    G.inp.attack = true;
+    KEYS['__atk'] = true;
+  }
+});
+window.addEventListener('keyup', e => {
+  KEYS[e.key] = false;
+  if (e.key === ' ' || e.key === 'z' || e.key === 'x') KEYS['__atk'] = false;
+});
+
+CV.addEventListener('mousedown', () => {
+  if (!G || G.phase !== 'play') { startGame(); return; }
+  G.inp.attack = true;
+});
+
+CV.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (!G || G.phase !== 'play') { startGame(); return; }
+  const inp = G.inp;
+  for (const t of e.changedTouches) {
+    if (t.clientX < W * 0.5 && inp.joyId < 0) {
+      inp.joyId = t.identifier;
+      inp.joyOX = t.clientX;
+      inp.joyOY = t.clientY;
+      inp.joyX  = 0;
+      inp.joyY  = 0;
+    } else {
+      inp.attack = true;
+    }
+  }
+}, { passive: false });
+
+CV.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!G) return;
+  for (const t of e.changedTouches) {
+    if (t.identifier === G.inp.joyId) {
+      const dx = t.clientX - G.inp.joyOX;
+      const dy = t.clientY - G.inp.joyOY;
+      const d  = Math.sqrt(dx * dx + dy * dy);
+      G.inp.joyX = d > 0 ? dx / Math.max(d, JR) : 0;
+      G.inp.joyY = d > 0 ? dy / Math.max(d, JR) : 0;
+    }
+  }
+}, { passive: false });
+
+CV.addEventListener('touchend', e => {
+  e.preventDefault();
+  if (!G) return;
+  for (const t of e.changedTouches) {
+    if (t.identifier === G.inp.joyId) {
+      G.inp.joyId = -1;
+      G.inp.joyX  = 0;
+      G.inp.joyY  = 0;
+    }
+  }
+}, { passive: false });
+
+// ─── UPDATE ──────────────────────────────────────────────────────────────────
+function update(dt) {
+  if (!G || G.phase !== 'play') return;
+  const g   = G;
+  const k   = g.knight;
+  const inp = g.inp;
+
+  g.time  += dt;
+  g.shake  = Math.max(0, g.shake - dt * 15);
+
+  // — Movement
+  let mx = 0, my = 0;
+  if (KEYS['w'] || KEYS['ArrowUp'])    my -= 1;
+  if (KEYS['s'] || KEYS['ArrowDown'])  my += 1;
+  if (KEYS['a'] || KEYS['ArrowLeft'])  mx -= 1;
+  if (KEYS['d'] || KEYS['ArrowRight']) mx += 1;
+  if (inp.joyId >= 0) { mx = inp.joyX; my = inp.joyY; }
+
+  const mLen = Math.sqrt(mx * mx + my * my);
+  if (mLen > 0.1) {
+    k.angle = Math.atan2(my, mx);
+    const n = Math.min(1, mLen);
+    k.x = clamp(k.x + (mx / mLen) * n * KNIGHT_SPD * dt, KNIGHT_R, W - KNIGHT_R);
+    k.y = clamp(k.y + (my / mLen) * n * KNIGHT_SPD * dt, KNIGHT_R, H - KNIGHT_R);
+  }
+
+  k.invuln  = Math.max(0, k.invuln - dt);
+  k.swingCD = Math.max(0, k.swingCD - dt);
+
+  // — Advance swing (keep swinging=true until after hit-checks)
+  if (k.swinging) {
+    k.swingT = Math.min(k.swingT + dt, SWING_T);
+  }
+
+  // — Trigger new swing
+  if (inp.attack && !k.swinging && k.swingCD <= 0) {
+    k.swinging  = true;
+    k.swingT    = 0;
+    k.swingStart = k.angle;
+    k.swingCD   = SWING_CD;
+    for (const gh of g.ghouls) gh.hitThis = false;
+  }
+  inp.attack = false;
+
+  // — Ghouls
+  const toSpawn = [];
+  for (let i = g.ghouls.length - 1; i >= 0; i--) {
+    const gh = g.ghouls[i];
+
+    if (gh.dead) {
+      gh.deathT += dt;
+      if (gh.deathT > 0.5) { g.ghouls.splice(i, 1); toSpawn.push(true); }
+      continue;
+    }
+
+    // Chase
+    gh.wobble += dt * 2.5;
+    const dx = k.x - gh.x, dy = k.y - gh.y;
+    const d  = Math.sqrt(dx * dx + dy * dy);
+    if (d > 0) {
+      const perpX = -dy / d, perpY = dx / d;
+      const wob   = Math.sin(gh.wobble) * 0.28;
+      gh.x += ((dx / d) + perpX * wob) * gh.speed * dt;
+      gh.y += ((dy / d) + perpY * wob) * gh.speed * dt;
+      gh.angle = Math.atan2(dy, dx);
+    }
+
+    // Hit knight
+    if (d < KNIGHT_R + GHOUL_R && k.invuln <= 0) {
+      k.hp--;
+      k.invuln = INVULN_T;
+      g.shake  = 8;
+      if (k.hp <= 0) {
+        g.phase = 'dead';
+        if (g.time > g.hiScore) {
+          g.hiScore = g.time;
+          localStorage.setItem(LS_KEY, g.time.toFixed(2));
+        }
+        return;
+      }
+    }
+
+    // Sword hit
+    if (k.swinging && !gh.hitThis && d < SWORD_R + GHOUL_R) {
+      const prog   = k.swingT / SWING_T;
+      const startA = k.swingStart - SWORD_ARC / 2;
+      const relA   = normA(Math.atan2(gh.y - k.y, gh.x - k.x) - startA);
+      if (relA <= prog * SWORD_ARC) {
+        gh.hitThis = true;
+        gh.dead    = true;
+        gh.deathT  = 0;
+        spawnParticles(g, gh.x, gh.y);
+      }
+    }
+  }
+
+  // End swing after hit-checks
+  if (k.swinging && k.swingT >= SWING_T) k.swinging = false;
+
+  for (let i = 0; i < toSpawn.length; i++) spawnGhoul(g);
+
+  // Extra ghoul every 30 s
+  const prev = Math.floor((g.time - dt) / 30);
+  const curr = Math.floor(g.time / 30);
+  if (curr > prev && g.time > 1) spawnGhoul(g);
+
+  // — Particles
+  for (let i = g.particles.length - 1; i >= 0; i--) {
+    const p = g.particles[i];
+    p.x   += p.vx * dt;
+    p.y   += p.vy * dt;
+    p.vy  += 110 * dt;
+    p.life -= dt;
+    if (p.life <= 0) g.particles.splice(i, 1);
+  }
+}
+
+// ─── RENDER ──────────────────────────────────────────────────────────────────
+function render() {
+  cx.clearRect(0, 0, W, H);
+
+  // Camera shake
+  cx.save();
+  if (G && G.shake > 0) {
+    cx.translate(
+      (Math.random() - 0.5) * G.shake,
+      (Math.random() - 0.5) * G.shake
+    );
+  }
+
+  drawFloor();
+
+  if (G && G.phase !== 'title') {
+    const k = G.knight;
+
+    // Ghouls
+    for (const gh of G.ghouls) {
+      cx.save();
+      cx.translate(R(gh.x), R(gh.y + Math.sin(gh.wobble * 2) * 2));
+      cx.rotate(gh.angle + Math.PI / 2);
+      drawGhoulSprite(gh.wobble, gh.dead, gh.deathT);
+      cx.globalAlpha = 1;
+      cx.restore();
+    }
+
+    // Sword behind knight when idle
+    if (!k.swinging) {
+      cx.save();
+      cx.translate(R(k.x), R(k.y));
+      drawSwordAt(false, 0, 0, k.angle);
+      cx.restore();
+    }
+
+    // Knight
+    cx.save();
+    cx.translate(R(k.x), R(k.y));
+    cx.rotate(k.angle + Math.PI / 2);
+    drawKnightSprite(k.invuln);
+    cx.restore();
+
+    // Sword in front when swinging
+    if (k.swinging) {
+      cx.save();
+      cx.translate(R(k.x), R(k.y));
+      drawSwordAt(true, k.swingT, k.swingStart, k.angle);
+      cx.restore();
+    }
+
+    // Particles
+    for (const p of G.particles) {
+      cx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      cx.fillStyle   = p.color;
+      const s = Math.max(1, R(p.size * (p.life / p.maxLife)));
+      cx.fillRect(R(p.x) - (s >> 1), R(p.y) - (s >> 1), s, s);
+    }
+    cx.globalAlpha = 1;
+  }
+
+  cx.restore(); // end shake
+
+  // HUD + overlays (not shaken)
+  if (G) {
+    if (G.phase !== 'title') drawHUD();
+    if (G.phase === 'title') drawTitleScreen();
+    if (G.phase === 'dead')  drawDeadScreen();
+  } else {
+    drawTitleScreen();
+  }
+}
+
+// ─── HUD ─────────────────────────────────────────────────────────────────────
+function drawHUD() {
+  const k = G.knight;
+
+  // Timer
+  const tStr = G.time.toFixed(1) + 's';
+  cx.textAlign  = 'center';
+  cx.font       = 'bold 28px monospace';
+  cx.fillStyle  = '#111';
+  cx.fillText(tStr, W / 2 + 1, 42);
+  cx.fillStyle  = '#ffffff';
+  cx.fillText(tStr, W / 2,     41);
+
+  // Best
+  const bStr = 'BEST ' + G.hiScore.toFixed(1) + 's';
+  cx.font      = '14px monospace';
+  cx.fillStyle = '#111';
+  cx.fillText(bStr, W / 2 + 1, 63);
+  cx.fillStyle = '#ffd700';
+  cx.fillText(bStr, W / 2,     62);
+
+  // Hearts
+  for (let i = 0; i < KNIGHT_HP; i++) {
+    drawHeart(10 + i * 24, 10, i < k.hp);
+  }
+
+  // Mobile joystick
+  const inp = G.inp;
+  if (inp.joyId >= 0) {
+    cx.globalAlpha = 0.28;
+    cx.fillStyle   = '#ffffff';
+    cx.beginPath();
+    cx.arc(inp.joyOX, inp.joyOY, JR, 0, Math.PI * 2);
+    cx.fill();
+    cx.globalAlpha = 0.58;
+    cx.beginPath();
+    cx.arc(
+      inp.joyOX + inp.joyX * JR,
+      inp.joyOY + inp.joyY * JR,
+      JR * 0.36, 0, Math.PI * 2
+    );
+    cx.fill();
+    cx.globalAlpha = 1;
+  }
+
+  // Mobile attack hint
+  if (isMobile()) {
+    cx.globalAlpha = 0.15;
+    cx.fillStyle   = '#ff8800';
+    cx.beginPath();
+    cx.arc(W - 72, H - 82, 50, 0, Math.PI * 2);
+    cx.fill();
+    cx.globalAlpha = 0.45;
+    cx.fillStyle   = '#ffffff';
+    cx.font        = 'bold 28px serif';
+    cx.textAlign   = 'center';
+    cx.fillText('\u2694\uFE0F', W - 72, H - 70);
+    cx.globalAlpha = 1;
+  }
+}
+
+// ─── TITLE SCREEN ────────────────────────────────────────────────────────────
+function drawTitleScreen() {
+  cx.fillStyle = 'rgba(0,0,0,0.80)';
+  cx.fillRect(0, 0, W, H);
+
+  const mobile = isMobile();
+  const cx2 = W / 2;
+
+  // Title shadow + text
+  cx.font      = 'bold 40px monospace';
+  cx.textAlign = 'center';
+  cx.fillStyle = '#4a2000';
+  cx.fillText('KNIGHT vs GHOULS', cx2 + 2, H / 2 - 100);
+  cx.fillStyle = '#ffd700';
+  cx.fillText('KNIGHT vs GHOULS', cx2,     H / 2 - 102);
+
+  const lines = mobile
+    ? ['Ghouls hunt the knight \u2014 survive!', '', 'LEFT side \u2192 move joystick', 'RIGHT side \u2192 tap to swing sword', '', 'Each kill spawns a new ghoul!']
+    : ['Ghouls hunt the knight \u2014 survive!', '', 'WASD / Arrow Keys : Move', 'SPACE or Click    : Swing sword', '', 'Each kill spawns a new ghoul!'];
+
+  cx.font      = '17px monospace';
+  cx.fillStyle = '#cccccc';
+  for (let i = 0; i < lines.length; i++) {
+    cx.fillText(lines[i], cx2, H / 2 - 45 + i * 26);
+  }
+
+  const hiScore = G ? G.hiScore : (parseFloat(localStorage.getItem(LS_KEY)) || 0);
+  if (hiScore > 0) {
+    cx.fillStyle = '#ffd700';
+    cx.font      = '16px monospace';
+    cx.fillText('Best: ' + hiScore.toFixed(1) + 's', cx2, H / 2 + 118);
+  }
+
+  if (Math.floor(Date.now() / 550) % 2) {
+    cx.fillStyle = '#ffffff';
+    cx.font      = 'bold 20px monospace';
+    cx.fillText(mobile ? 'TAP TO START' : 'PRESS ENTER OR CLICK', cx2, H / 2 + 148);
+  }
+}
+
+// ─── DEAD SCREEN ─────────────────────────────────────────────────────────────
+function drawDeadScreen() {
+  cx.fillStyle = 'rgba(0,0,0,0.82)';
+  cx.fillRect(0, 0, W, H);
+
+  const cx2 = W / 2;
+  cx.textAlign = 'center';
+
+  cx.font      = 'bold 52px monospace';
+  cx.fillStyle = '#500000';
+  cx.fillText('YOU DIED', cx2 + 2, H / 2 - 82);
+  cx.fillStyle = '#e83838';
+  cx.fillText('YOU DIED', cx2,     H / 2 - 85);
+
+  cx.fillStyle = '#dddddd';
+  cx.font      = '26px monospace';
+  cx.fillText('Survived: ' + G.time.toFixed(1) + 's', cx2, H / 2 - 28);
+
+  const isNew = G.time >= G.hiScore && G.time > 1;
+  if (isNew) {
+    cx.fillStyle = '#ffd700';
+    cx.font      = 'bold 22px monospace';
+    cx.fillText('\u2605 NEW BEST! \u2605', cx2, H / 2 + 14);
+  } else if (G.hiScore > 1) {
+    cx.fillStyle = '#888888';
+    cx.font      = '18px monospace';
+    cx.fillText('Best: ' + G.hiScore.toFixed(1) + 's', cx2, H / 2 + 14);
+  }
+
+  if (Math.floor(Date.now() / 550) % 2) {
+    cx.fillStyle = '#ffffff';
+    cx.font      = 'bold 20px monospace';
+    cx.fillText(isMobile() ? 'TAP TO PLAY AGAIN' : 'PRESS ENTER OR CLICK', cx2, H / 2 + 62);
+  }
+}
+
+// ─── UTILS ───────────────────────────────────────────────────────────────────
+function isMobile() {
+  return window.matchMedia('(pointer: coarse)').matches;
+}
+
+// ─── MAIN LOOP ───────────────────────────────────────────────────────────────
+let lastTs = 0;
+function loop(ts) {
+  const dt = Math.min((ts - lastTs) / 1000, 0.05);
+  lastTs = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+G = mkGame();
+requestAnimationFrame(ts => { lastTs = ts; requestAnimationFrame(loop); });
+</script>
+</body>
+</html>
